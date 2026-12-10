@@ -1,0 +1,580 @@
+import * as core from "@actions/core";
+import * as exec from "@actions/exec";
+import * as github from "@actions/github";
+import * as commit from "@suzuki-shunsuke/commit-ts";
+import * as githubAppToken from "@suzuki-shunsuke/github-app-token";
+import { getAppId, newAppOctokit } from "./app_octokit";
+import * as securefix from "@csm-actions/securefix-action";
+import * as aqua from "@aquaproj/aqua-installer";
+import * as path from "node:path";
+
+// Token info list for revocation
+const appTokenInfoList: { token: string; expiresAt: string }[] = [];
+
+export const main = async () => {
+  try {
+    await run();
+  } finally {
+    await revokeTokens();
+  }
+};
+
+const revokeTokens = async () => {
+  for (const info of appTokenInfoList) {
+    try {
+      if (githubAppToken.hasExpired(info.expiresAt)) {
+        core.info("GitHub App token has already expired");
+        continue;
+      }
+      core.info("Revoking GitHub App token");
+      await githubAppToken.revoke(info.token);
+    } catch (error) {
+      core.warning(`Failed to revoke token: ${error}`);
+    }
+  }
+};
+
+type Args = {
+  config: string;
+  fix: boolean;
+  noApi: boolean;
+  update: boolean;
+  verify: boolean;
+  verifyMinAge: boolean;
+  review: boolean;
+  minAge: string;
+  separator: string;
+  includes: string[];
+  excludes: string[];
+  branchToTags: string[];
+  diffFile: string;
+};
+
+type RunContext = {
+  pinactToken: string;
+  pinactInstalled: boolean;
+  reviewdogInstalled: boolean;
+  flags: Args;
+};
+
+// The lowest pinact exit code that means pinact didn't finish its work.
+// Exit codes 1 and 2 report violations found by a complete run, while 3 and
+// above mean the run itself broke, so its result can't be trusted.
+const pinactExitCodeError = 3;
+
+// Builds the error message for a non-zero pinact exit code.
+// pinact v4 classifies failures by exit code: 1 means actions aren't pinned
+// (auto-fixable), 2 means violations pinact can't fix automatically (branch
+// references, verify mismatches, min-age violations), and 3 means a GitHub API
+// error or an internal error. The exit code comes from whichever pinact runs,
+// so an unknown code is reported as is instead of being guessed at.
+const pinactErrorMessage = (exitCode: number): string => {
+  switch (exitCode) {
+    case 1:
+      return "GitHub Actions aren't pinned.";
+    case 2:
+      return "pinact found problems that it can't fix automatically.";
+    case 3:
+      return "pinact failed due to a GitHub API error or an internal error.";
+    default:
+      return `pinact failed with an unexpected exit code ${exitCode}.`;
+  }
+};
+
+const hasWorkflowFiles = (files: string[]): boolean => {
+  // Handle both forward and backslashes for cross-platform compatibility
+  return files.some((f) => /^\.github[/\\]workflows[/\\]/.test(f));
+};
+
+const run = async () => {
+  const ctx = await setup();
+
+  // `fix: false` implies `skip_push: true` — pinact writes nothing, so there
+  // is no commit to make and no reason to invoke git.
+  const skipPush = core.getBooleanInput("skip_push") || !ctx.flags.fix;
+  if (skipPush) {
+    await runSkipPushMode(ctx);
+  } else {
+    await runAutoCommitMode(ctx);
+  }
+};
+
+const setup = async (): Promise<RunContext> => {
+  // `import.meta.dirname` rather than `__dirname`: ncc treats
+  // `path.join(__dirname, ...)` as an asset reference and copies the file it
+  // points at into `dist`, flattening it to `dist/aqua.yaml`. The copy loses
+  // `aqua/imports/*.yaml` and `aqua/aqua-checksums.json`, so aqua reads a
+  // config with no packages and `pinact` is not found.
+  const aquaConfig = path.join(import.meta.dirname, "..", "aqua", "aqua.yaml");
+
+  // Get owner for token
+  const owner = github.context.repo.owner;
+
+  // Get token for pinact run (contents:read, no repository restriction)
+  const pinactToken = await getToken(owner, { contents: "read" });
+
+  // Check if pinact is already installed
+  const pinactInstalled = await isPinactInstalled(pinactToken);
+  if (!pinactInstalled) {
+    // Install aqua if not installed
+    const aquaInstalled = await isAquaInstalled();
+    if (!aquaInstalled) {
+      await aqua.action({
+        githubToken: pinactToken,
+        version: "v2.66.1", // renovate: depName=aquaproj/aqua
+        enableAquaInstall: false,
+      });
+    }
+
+    // Set AQUA_GLOBAL_CONFIG
+    const currentGlobalConfig = process.env.AQUA_GLOBAL_CONFIG || "";
+    process.env.AQUA_GLOBAL_CONFIG = currentGlobalConfig
+      ? `${currentGlobalConfig}:${aquaConfig}`
+      : aquaConfig;
+  }
+
+  // Show pinact version
+  await execPinact(pinactInstalled, ["-v"], {
+    env: { ...process.env, GITHUB_TOKEN: pinactToken },
+  });
+
+  const flags: Args = {
+    config: core.getInput("config"),
+    fix: core.getBooleanInput("fix"),
+    noApi: core.getBooleanInput("no_api"),
+    update: core.getBooleanInput("update"),
+    verify: core.getBooleanInput("verify"),
+    verifyMinAge: core.getBooleanInput("verify_min_age"),
+    review: core.getBooleanInput("review"),
+    minAge: core.getInput("min_age"),
+    separator: core.getInput("separator", {
+      trimWhitespace: false,
+    }),
+    includes: core
+      .getInput("includes")
+      .split("\n")
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith("#")),
+    excludes: core
+      .getInput("excludes")
+      .split("\n")
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith("#")),
+    branchToTags: core
+      .getInput("branch_to_tags")
+      .split("\n")
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith("#")),
+    diffFile: core.getInput("diff_file"),
+  };
+
+  // Check if reviewdog is installed when review is enabled
+  let reviewdogInstalled = false;
+  if (flags.review) {
+    reviewdogInstalled = await isReviewdogInstalled();
+  }
+
+  return { pinactToken, pinactInstalled, reviewdogInstalled, flags };
+};
+
+const runSkipPushMode = async (ctx: RunContext): Promise<void> => {
+  const { pinactToken, pinactInstalled, flags } = ctx;
+
+  const args: string[] = [];
+  if (flags.config) {
+    args.push("--config", flags.config);
+  }
+  args.push("run", flags.fix ? "--fix" : "--fix=false");
+  if (flags.review) {
+    args.push("--format", "sarif");
+  }
+  setFlags(args, flags);
+
+  if (flags.review) {
+    await runPinactWithReviewdog(ctx, args);
+  } else {
+    const result = await execPinact(pinactInstalled, args, {
+      ignoreReturnCode: true,
+      env: { ...process.env, GITHUB_TOKEN: pinactToken },
+    });
+    if (result !== 0) {
+      throw new Error(pinactErrorMessage(result));
+    }
+  }
+};
+
+const runAutoCommitMode = async (ctx: RunContext): Promise<void> => {
+  const { pinactToken, pinactInstalled, flags } = ctx;
+
+  const args: string[] = [];
+  if (flags.config) {
+    args.push("--config", flags.config);
+  }
+  args.push("run", flags.fix ? "--fix" : "--fix=false");
+  if (flags.review) {
+    args.push("--format", "sarif");
+  }
+  setFlags(args, flags);
+
+  // Run pinact (capture output if review is enabled for later reviewdog use)
+  let pinactOutput: exec.ExecOutput | null = null;
+  let pinactExitCode: number;
+
+  if (flags.review) {
+    pinactOutput = await getExecOutputPinact(pinactInstalled, args, {
+      ignoreReturnCode: true,
+      env: { ...process.env, GITHUB_TOKEN: pinactToken },
+    });
+    pinactExitCode = pinactOutput.exitCode;
+  } else {
+    pinactExitCode = await execPinact(pinactInstalled, args, {
+      ignoreReturnCode: true,
+      env: { ...process.env, GITHUB_TOKEN: pinactToken },
+    });
+  }
+  if (pinactExitCode !== 0) {
+    // Report the failure before creating a commit so that it isn't lost if
+    // createCommit throws.
+    core.error(pinactErrorMessage(pinactExitCode));
+  }
+
+  // Detect files modified by pinact via git diff
+  const changedFiles = await getChangedFiles();
+
+  if (changedFiles.length > 0) {
+    // Files changed → commit and push, don't run reviewdog
+    core.error(
+      "GitHub Actions aren't pinned. A commit is pushed automatically to pin GitHub Actions.",
+    );
+    await createCommit(changedFiles);
+    if (pinactExitCode !== 0) {
+      throw new Error(pinactErrorMessage(pinactExitCode));
+    }
+    return;
+  }
+
+  // No changes
+  core.notice("No changes");
+
+  // Run reviewdog only when no changes and review is enabled
+  if (flags.review && pinactOutput) {
+    await runReviewdog(ctx, pinactOutput.stdout);
+  }
+
+  if (pinactExitCode !== 0) {
+    throw new Error(pinactErrorMessage(pinactExitCode));
+  }
+};
+
+const runPinactWithReviewdog = async (
+  ctx: RunContext,
+  args: string[],
+): Promise<void> => {
+  const { pinactToken, pinactInstalled } = ctx;
+
+  const pinactResult = await getExecOutputPinact(pinactInstalled, args, {
+    ignoreReturnCode: true,
+    env: { ...process.env, GITHUB_TOKEN: pinactToken },
+  });
+
+  // Violations are reported by reviewdog and their severity is governed by its
+  // -fail-level, but an error means pinact stopped before checking everything.
+  // The review would then be incomplete, so the step must fail regardless of
+  // what reviewdog makes of the findings pinact did produce.
+  const pinactFailed = pinactResult.exitCode >= pinactExitCodeError;
+  if (pinactFailed) {
+    // Report before running reviewdog so the failure isn't lost if reviewdog
+    // throws.
+    core.error(pinactErrorMessage(pinactResult.exitCode));
+  }
+
+  // Post the findings pinact managed to produce before failing: a partial
+  // review is more useful than a bare failure.
+  await runReviewdog(ctx, pinactResult.stdout);
+
+  if (pinactFailed) {
+    throw new Error(pinactErrorMessage(pinactResult.exitCode));
+  }
+};
+
+const runReviewdog = async (
+  ctx: RunContext,
+  pinactStdout: string,
+): Promise<void> => {
+  const { reviewdogInstalled } = ctx;
+
+  const owner = github.context.repo.owner;
+  const repo = github.context.repo.repo;
+  const reviewToken =
+    core.getInput("github_token_for_review") ||
+    (await getToken(owner, { pull_requests: "write", contents: "read" }, [
+      repo,
+    ]));
+
+  const reviewdogEnv = {
+    ...process.env,
+    REVIEWDOG_GITHUB_API_TOKEN: reviewToken,
+  };
+  const reviewdogResult = await execReviewdog(
+    reviewdogInstalled,
+    buildReviewdogArgs(),
+    { input: Buffer.from(pinactStdout), env: reviewdogEnv },
+  );
+  if (reviewdogResult !== 0) {
+    throw new Error("reviewdog failed");
+  }
+};
+
+const createCommit = async (files: string[]): Promise<void> => {
+  const owner = github.context.repo.owner;
+  const repo = github.context.repo.repo;
+  const branch =
+    process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || "";
+
+  if (!branch) {
+    throw new Error("Could not determine branch");
+  }
+
+  const securefixServerRepository = core.getInput(
+    "securefix_server_repository",
+  );
+  const commitMessage = `chore(pinact): pin GitHub Actions`;
+  if (securefixServerRepository) {
+    if (!getAppId("securefix_")) {
+      throw new Error(
+        "securefix_client_id or securefix_app_id is required when securefix_server_repository is set",
+      );
+    }
+
+    core.info(
+      `Creating commit by Securefix Action: ${JSON.stringify({
+        owner,
+        repo,
+        branch,
+        message: "chore(pinact): pin GitHub Actions",
+        files,
+      })}`,
+    );
+
+    await securefix.request({
+      appOctokit: newAppOctokit("securefix_"),
+      serverRepository: securefixServerRepository,
+      files: new Set(files),
+      commitMessage: commitMessage,
+      workspace: process.env.GITHUB_WORKSPACE ?? "",
+    });
+    return;
+  }
+
+  // Determine permissions based on files
+  const permissions: githubAppToken.Permissions = { contents: "write" };
+  if (hasWorkflowFiles(files)) {
+    permissions.workflows = "write";
+  }
+
+  // Get push token
+  const pushToken =
+    core.getInput("github_token_for_push") ||
+    (await getToken(owner, permissions, [repo]));
+
+  const octokit = github.getOctokit(pushToken);
+
+  core.info(
+    `Creating commit: ${JSON.stringify({
+      owner,
+      repo,
+      branch,
+      message: "chore(pinact): pin GitHub Actions",
+      files,
+    })}`,
+  );
+
+  await commit.createCommit(octokit as commit.GitHub, {
+    owner,
+    repo,
+    branch,
+    message: "chore(pinact): pin GitHub Actions",
+    files,
+    deleteIfNotExist: true,
+    logger: { info: core.info },
+  });
+};
+
+const setFlags = (args: string[], flags: Args) => {
+  if (flags.noApi) {
+    args.push("--no-api");
+  }
+  if (flags.update) {
+    args.push("--update");
+  }
+  if (flags.verify) {
+    args.push("--verify");
+  }
+  if (flags.verifyMinAge) {
+    args.push("--verify-min-age");
+  }
+  // Note: --review is not added here; reviewdog is used instead when flags.review is true
+  if (flags.minAge) {
+    args.push("--min-age", flags.minAge);
+  }
+  if (flags.separator) {
+    args.push("--separator", flags.separator);
+  }
+  for (const include of flags.includes) {
+    args.push("--include", include);
+  }
+  for (const exclude of flags.excludes) {
+    args.push("--exclude", exclude);
+  }
+  for (const branchToTag of flags.branchToTags) {
+    args.push("--branch-to-tag", branchToTag);
+  }
+  if (flags.diffFile) {
+    args.push("--diff-file", flags.diffFile);
+  }
+};
+
+const buildReviewdogArgs = (): string[] => {
+  const args = [
+    "-f",
+    "sarif",
+    "-name",
+    "pinact",
+    "-reporter",
+    "github-pr-review",
+  ];
+  const filterMode = core.getInput("reviewdog_filter_mode");
+  const failLevel = core.getInput("reviewdog_fail_level");
+  const level = core.getInput("reviewdog_level");
+  if (filterMode) {
+    args.push("-filter-mode", filterMode);
+  }
+  if (failLevel) {
+    args.push("-fail-level", failLevel);
+  }
+  if (level) {
+    args.push("-level", level);
+  }
+  return args;
+};
+
+const isPinactInstalled = async (token: string): Promise<boolean> => {
+  try {
+    await exec.getExecOutput("pinact", ["-v"], {
+      silent: true,
+      env: { ...process.env, GITHUB_TOKEN: token },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const isAquaInstalled = async (): Promise<boolean> => {
+  try {
+    await exec.getExecOutput("aqua", ["-v"], { silent: true });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const execPinact = async (
+  pinactInstalled: boolean,
+  args: string[],
+  options?: exec.ExecOptions,
+): Promise<number> => {
+  if (pinactInstalled) {
+    return exec.exec("pinact", args, options);
+  }
+  return exec.exec("aqua", ["exec", "--", "pinact", ...args], options);
+};
+
+const isReviewdogInstalled = async (): Promise<boolean> => {
+  try {
+    await exec.getExecOutput("reviewdog", ["-version"], { silent: true });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const getExecOutputPinact = async (
+  pinactInstalled: boolean,
+  args: string[],
+  options?: exec.ExecOptions,
+): Promise<exec.ExecOutput> => {
+  if (pinactInstalled) {
+    return exec.getExecOutput("pinact", args, options);
+  }
+  return exec.getExecOutput("aqua", ["exec", "--", "pinact", ...args], options);
+};
+
+const execReviewdog = async (
+  reviewdogInstalled: boolean,
+  args: string[],
+  options?: exec.ExecOptions,
+): Promise<number> => {
+  if (reviewdogInstalled) {
+    return exec.exec("reviewdog", args, options);
+  }
+  return exec.exec("aqua", ["exec", "--", "reviewdog", ...args], options);
+};
+
+const getChangedFiles = async (): Promise<string[]> => {
+  const result = await exec.getExecOutput("git", ["diff", "--name-only"], {
+    silent: true,
+  });
+  return result.stdout
+    .split("\n")
+    .map((s) => s.trim())
+    .filter((s) => s);
+};
+
+const getToken = async (
+  owner: string,
+  permissions: githubAppToken.Permissions,
+  repositories?: string[],
+): Promise<string> => {
+  const token = core.getInput("github_token");
+  if (token) {
+    return token;
+  }
+  const appId = getAppId();
+  if (appId) {
+    core.info(
+      `Creating GitHub App token: ${JSON.stringify({
+        owner,
+        repositories,
+        permissions,
+      })}`,
+    );
+    const options: githubAppToken.OwnerInputs = {
+      octokit: newAppOctokit(),
+      owner,
+      permissions,
+    };
+    if (repositories) {
+      options.repositories = repositories;
+    }
+    const appToken = await githubAppToken.create(options);
+    // Save token info for revocation in finally block
+    appTokenInfoList.push({
+      token: appToken.token,
+      expiresAt: appToken.expiresAt,
+    });
+    return appToken.token;
+  }
+  if (core.getInput("app_private_key") || core.getInput("aws_kms_key_id")) {
+    throw new Error(
+      "client_id or app_id is required when app_private_key or aws_kms_key_id is provided",
+    );
+  }
+  const defaultToken = core.getInput("default_github_token");
+  if (defaultToken) {
+    return defaultToken;
+  }
+  throw new Error(
+    "github_token, an app (client_id or app_id, with app_private_key or aws_kms_key_id), or default_github_token is required",
+  );
+};
