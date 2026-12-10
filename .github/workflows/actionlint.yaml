@@ -1,6 +1,8 @@
 ---
 name: actionlint
 on: pull_request
+permissions: {}
+
 jobs:
   actionlint:
     runs-on: ubuntu-26.04
@@ -9,7 +11,12 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@v2
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: suzuki-shunsuke/actionlint-action@83c4a4a3b228afcf6dbf79d793c742de182de31e # v0.2.2
