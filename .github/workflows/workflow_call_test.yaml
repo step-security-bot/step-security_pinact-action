@@ -1,0 +1,18 @@
+---
+name: test (workflow_call)
+on:
+  workflow_call:
+permissions: {}
+jobs:
+  test:
+    uses: ./.github/workflows/wc-test.yaml
+    permissions:
+      contents: read
+
+  test-workflow:
+    uses: suzuki-shunsuke/test-workflow/.github/workflows/test.yaml@0b89b9b4314282810bc944364380568708208eaa # v0.0.2
+    with:
+      aqua_version: v2.66.1
+    permissions:
+      contents: read
+      pull-requests: read
