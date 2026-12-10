@@ -1,11 +1,11 @@
 import * as core from "@actions/core";
 import * as exec from "@actions/exec";
 import * as github from "@actions/github";
-import * as commit from "@suzuki-shunsuke/commit-ts";
-import * as githubAppToken from "@suzuki-shunsuke/github-app-token";
+import * as commit from "./vendor/commit_ts";
+import * as githubAppToken from "./vendor/github_app_token";
 import { getAppId, newAppOctokit } from "./app_octokit";
-import * as securefix from "@csm-actions/securefix-action";
-import * as aqua from "@aquaproj/aqua-installer";
+import * as securefix from "./vendor/securefix/client";
+import * as aqua from "./vendor/aqua_installer";
 import * as path from "node:path";
 
 // Token info list for revocation

@@ -4,8 +4,8 @@ import { Octokit } from "@octokit/rest";
 import {
   credentials,
   type Credentials,
-} from "@suzuki-shunsuke/actions-aws-oidc";
-import { createJwt } from "@suzuki-shunsuke/github-app-jwt-aws-kms";
+} from "./vendor/actions_aws_oidc";
+import { createJwt } from "./vendor/github_app_jwt_aws_kms";
 
 /**
  * Builds the AWS credentials signing with the KMS key.

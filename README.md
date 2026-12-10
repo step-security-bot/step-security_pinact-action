@@ -2,20 +2,13 @@
 
 # pinact-action
 
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/step-security/pinact-action)
 [![License](http://img.shields.io/badge/license-mit-blue.svg?style=flat-square)](https://raw.githubusercontent.com/step-security/pinact-action/main/LICENSE) | [action.yaml](action.yaml)
 
 pinact-action is a GitHub Actions to pin GitHub Actions and reusable workflows by [pinact](https://github.com/suzuki-shunsuke/pinact).
 By default this action discovers `.github/workflows/*.{yml,yaml}` and `(*/){0,3}action.{yml,yaml}` (pinact's built-in scan) and pushes a commit to a remote branch. To target a wider or different set of files, configure them in `.pinact.yaml` and point the action at it with `config:`.
 
-![image](https://github.com/suzuki-shunsuke/pinact-action/assets/13323303/dd301d04-152c-49ac-bdf3-dbf8293b376f)
-
-![image](https://github.com/suzuki-shunsuke/pinact-action/assets/13323303/bcc1de57-0893-4536-b4bb-db2c9ed34231)
-
 If you don't want to push a commit, this action can also only validate files.
 In this case, if actions aren't pinned CI fails.
-
-![image](https://github.com/suzuki-shunsuke/pinact-action/assets/13323303/fc3ba9c1-561e-4bfe-8c73-5874bbcae69c)
 
 ## GitHub Access Token
 
@@ -49,7 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -175,11 +168,6 @@ These options are optional and map to the corresponding `pinact run` flags.
     config: .pinact.yaml # pinact's --config global flag
     diff_file: pr.diff # pinact run --diff-file, only process lines added by the PR
 ```
-
-## Available versions
-
-pinact-action's main branch and feature branches don't work.
-[Please see the document](https://github.com/suzuki-shunsuke/release-js-action/blob/main/docs/available_versions.md).
 
 ## Private keys in AWS KMS
 

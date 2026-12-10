@@ -4,20 +4,19 @@
     "build": "ncc build src/index.ts --license LICENSE",
     "fmt": "npm ci --prefix .github/prettier --no-audit --no-fund && .github/prettier/node_modules/.bin/prettier --write .",
     "lint": "eslint && tsc --noEmit",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
+    "@actions/artifact": "^6.2.1",
     "@actions/core": "3.0.1",
     "@actions/exec": "3.0.0",
     "@actions/github": "9.1.1",
-    "@aquaproj/aqua-installer": "npm:@jsr/aquaproj__aqua-installer@^0.0.3",
-    "@csm-actions/securefix-action": "npm:@jsr/csm-actions__securefix-action@^0.3.0",
+    "@actions/tool-cache": "^4.0.0",
     "@octokit/auth-app": "^8.3.1",
     "@octokit/rest": "^22.0.1",
-    "@suzuki-shunsuke/actions-aws-oidc": "npm:@jsr/suzuki-shunsuke__actions-aws-oidc@^0.2.0",
-    "@suzuki-shunsuke/commit-ts": "npm:@jsr/suzuki-shunsuke__commit-ts@^0.2.0",
-    "@suzuki-shunsuke/github-app-jwt-aws-kms": "npm:@jsr/suzuki-shunsuke__github-app-jwt-aws-kms@^0.2.0",
-    "@suzuki-shunsuke/github-app-token": "npm:@jsr/suzuki-shunsuke__github-app-token@^0.2.1",
+    "aws4fetch": "^1.0.20",
     "axios": "^1.22.0"
   },
   "devDependencies": {
@@ -29,7 +28,8 @@
     "globals": "17.15.0",
     "jiti": "2.7.0",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.74.0"
+    "typescript-eslint": "8.74.0",
+    "vitest": "^5.1.2"
   },
   "name": "@step-security/pinact-action",
   "private": true,

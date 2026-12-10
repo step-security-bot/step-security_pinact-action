@@ -2,11 +2,6 @@
 name: Test
 on:
   workflow_call:
-    inputs:
-      sha:
-        description: The commit SHA where the action was built
-        required: true
-        type: string
 permissions: {}
 jobs:
   test:
@@ -17,14 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{inputs.sha}}
           persist-credentials: false
-      # The action built by the release job
-      - uses: actions/download-artifact@v8
-        with:
-          name: dist
-          path: dist
-
       - uses: ./
       - uses: ./
         with:
