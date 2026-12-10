@@ -76,7 +76,7 @@ with:
 
 If you don't want this action to create a commit, set `skip_push: "true"`.
 
-By default (`fix: "true"`), pinact fixes the workflow files in the workspace but no commit is created, so you can hand the changes off to a later step (for example, a unified commit step shared with other autofix tools — see [#1002](https://github.com/suzuki-shunsuke/pinact-action/issues/1002)):
+By default (`fix: "true"`), pinact fixes the workflow files in the workspace but no commit is created, so you can hand the changes off to a later step (for example, a unified commit step shared with other autofix tools):
 
 ```yaml
 - uses: step-security/pinact-action@v3
@@ -128,7 +128,7 @@ You can also use the different access token for review:
 
 ### Securefix Action
 
-pinact-action >= v1.3.0 [#854](https://github.com/suzuki-shunsuke/pinact-action/pull/854)
+pinact-action >= v1.3.0
 
 As of v1.3.0, pinact-action can create commits via [Securefix Action](https://github.com/csm-actions/securefix-action) securely.
 About Securefix Action, please see the document of Securefix Action.
@@ -157,7 +157,7 @@ These options are optional and map to the corresponding `pinact run` flags.
     min_age: "7"
     includes: |
       actions/.*
-      suzuki-shunsuke/.*
+      step-security/.*
     excludes: |
       # lines starting with # are ignored
       actions/checkout

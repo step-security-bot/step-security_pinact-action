@@ -9,7 +9,7 @@ jobs:
   test:
     uses: ./.github/workflows/workflow_call_test.yaml
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
       id-token: write
   status-check:

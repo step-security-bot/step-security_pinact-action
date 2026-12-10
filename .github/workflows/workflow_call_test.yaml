@@ -7,7 +7,7 @@ jobs:
   test:
     uses: ./.github/workflows/wc-test.yaml
     permissions:
-      contents: write
+      contents: read
 
   test-workflow:
     uses: suzuki-shunsuke/test-workflow/.github/workflows/test.yaml@0b89b9b4314282810bc944364380568708208eaa # v0.0.2
